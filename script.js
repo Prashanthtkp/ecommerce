@@ -74,4 +74,4 @@ if (document.getElementById("cart-items")) {
   document.getElementById("total-amount").innerText =
     "Total: ₹" + cart.reduce((a, b) => a + b.price, 0);
 }
-
+//test
