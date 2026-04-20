@@ -1,27 +1,45 @@
-name: Static Website CI Pipeline
+name: Deploy Frontend
 
 on:
   push:
     branches:
       - main
 
+permissions:
+  id-token: write   # Required for OIDC
+  contents: read
+
 jobs:
-  validate-and-deploy:
+  deploy:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v3
 
-      - name: List Project Files
-        run: ls -la
+    - name: Checkout code
+      uses: actions/checkout@v4
 
-      - name: Validate HTML Files
-        run: |
-          if [ ! -f index.html ]; then
-            echo "index.html not found!"
-            exit 1
-          fi
+    - name: Configure AWS credentials (OIDC)
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+        aws-region: ap-south-1
 
-      - name: Pipeline Success
-        run: echo "Website Pipeline Executed Successfully!"
+    - name: Build frontend
+      run: |
+        npm install
+        npm run build
+
+    - name: Setup SSH
+      run: |
+        mkdir -p ~/.ssh
+        echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
+        chmod 600 ~/.ssh/id_rsa
+        ssh-keyscan -H ${{ secrets.EC2_HOST }} >> ~/.ssh/known_hosts
+
+    - name: Deploy to EC2
+      run: |
+        scp -r build/* ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}:/var/www/html/
+
+    - name: Restart Nginx
+      run: |
+        ssh ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }} "sudo systemctl restart nginx"
