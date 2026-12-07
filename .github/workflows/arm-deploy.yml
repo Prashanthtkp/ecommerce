@@ -1,0 +1,66 @@
+name: ARM Deploy
+
+on:
+  pull_request:
+    branches: [dev, uat, prod]
+  push:
+    branches: [dev, uat, prod]
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  TEMPLATE_FILE: arm/azuredeploy.json
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enforce promotion path
+        if: github.event_name == 'pull_request'
+        run: |
+          base="${{ github.base_ref }}"; head="${{ github.head_ref }}"
+          if [ "$base" = "uat" ] && [ "$head" != "dev" ]; then echo "uat accepts PRs only from dev"; exit 1; fi
+          if [ "$base" = "prod" ] && [ "$head" != "uat" ]; then echo "prod accepts PRs only from uat"; exit 1; fi
+
+      - name: Validate JSON files
+        run: |
+          for f in $TEMPLATE_FILE arm/parameters/*.json; do jq empty "$f" || exit 1; done
+
+  deploy:
+    name: Deploy to ${{ github.ref_name }}
+    if: github.event_name == 'push'
+    needs: lint
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name }}
+    concurrency:
+      group: deploy-${{ github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: What-if
+        uses: azure/cli@v2
+        with:
+          inlineScript: |
+            az deployment group what-if -g "${{ vars.AZURE_RG }}" \
+              -f "$TEMPLATE_FILE" -p "@arm/parameters/${{ github.ref_name }}.parameters.json"
+
+      - name: Deploy ARM template
+        uses: azure/arm-deploy@v2
+        with:
+          scope: resourcegroup
+          resourceGroupName: ${{ vars.AZURE_RG }}
+          template: ${{ env.TEMPLATE_FILE }}
+          parameters: arm/parameters/${{ github.ref_name }}.parameters.json
+          deploymentName: ${{ github.ref_name }}-${{ github.run_number }}
