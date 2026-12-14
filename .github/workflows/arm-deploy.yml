@@ -1,3 +1,4 @@
+
 name: ARM Deploy
 
 on:
@@ -15,7 +16,7 @@ env:
 
 jobs:
   lint:
-    name: lint
+    name: Validate ARM Template
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,23 +24,67 @@ jobs:
       - name: Enforce promotion path
         if: github.event_name == 'pull_request'
         run: |
-          base="${{ github.base_ref }}"; head="${{ github.head_ref }}"
-          if [ "$base" = "uat" ] && [ "$head" != "dev" ]; then echo "uat accepts PRs only from dev"; exit 1; fi
-          if [ "$base" = "prod" ] && [ "$head" != "uat" ]; then echo "prod accepts PRs only from uat"; exit 1; fi
+          base="${{ github.base_ref }}"
+          head="${{ github.head_ref }}"
+
+          if [ "$base" = "uat" ] && [ "$head" != "dev" ]; then
+            echo "uat accepts PRs only from dev"
+            exit 1
+          fi
+
+          if [ "$base" = "prod" ] && [ "$head" != "uat" ]; then
+            echo "prod accepts PRs only from uat"
+            exit 1
+          fi
 
       - name: Validate JSON files
         run: |
-          for f in $TEMPLATE_FILE arm/parameters/*.json; do jq empty "$f" || exit 1; done
+          for f in $TEMPLATE_FILE arm/parameters/*.json; do
+            jq empty "$f" || exit 1
+          done
+
+  sonarqube:
+    name: SonarQube Analysis
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+
+      - name: Cache SonarQube packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.sonar/cache
+          key: ${{ runner.os }}-sonar
+          restore-keys: ${{ runner.os }}-sonar
+
+      - name: SonarQube Scan
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
+        with:
+          args: >
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
+            -Dsonar.organization=${{ vars.SONAR_ORGANIZATION }}
+            -Dsonar.sources=arm
+            -Dsonar.sourceEncoding=UTF-8
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=600
 
   deploy:
     name: Deploy to ${{ github.ref_name }}
     if: github.event_name == 'push'
-    needs: lint
+    needs: [lint, sonarqube]
     runs-on: ubuntu-latest
     environment: ${{ github.ref_name }}
+
     concurrency:
       group: deploy-${{ github.ref_name }}
       cancel-in-progress: false
+
     steps:
       - uses: actions/checkout@v4
 
@@ -54,7 +99,8 @@ jobs:
         with:
           inlineScript: |
             az deployment group what-if -g "${{ vars.AZURE_RG }}" \
-              -f "$TEMPLATE_FILE" -p "@arm/parameters/${{ github.ref_name }}.parameters.json"
+              -f "$TEMPLATE_FILE" \
+              -p "@arm/parameters/${{ github.ref_name }}.parameters.json"
 
       - name: Deploy ARM template
         uses: azure/arm-deploy@v2
